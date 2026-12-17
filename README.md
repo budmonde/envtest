@@ -157,6 +157,14 @@ An unsupported format or a mismatched machine, repository, or suite leaves the f
 The log is replaced atomically after a changed entry is serialized successfully.
 A publication failure is reported separately and does not alter the environment test exit status.
 
+## Obsidian dashboard
+
+[Envstatus](obsidian/README.md) is the optional Obsidian interface for Envtest.
+It shows the latest results by machine, repository, and suite, with a timeline and diagnostics for each check.
+Set `ENVTEST_LOG_DIRECTORY` to `<vault>/envstatus` or sync your [result change logs](#result-change-logs) into that folder.
+Follow the [plugin build and installation guide](obsidian/README.md#build-and-install) to open the dashboard.
+Node.js is only needed to build or develop the plugin.
+
 ## Self-check
 
 Run the repository's self-check from its root.
@@ -166,3 +174,8 @@ uv run envtest.py --config test.conf.yaml --repository envtest --suite self
 ```
 
 Run the unit tests with `python -m unittest discover -s tests` in an environment with PyYAML installed.
+
+## Contributing
+
+Start with the [project instructions](AGENTS.md) for the repository wiki.
+The [contribution workflow](wiki/workflow.md) explains how to test engine, report format, and dashboard changes.

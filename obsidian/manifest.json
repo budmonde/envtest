@@ -1,0 +1,9 @@
+{
+  "id": "envstatus",
+  "name": "Envstatus",
+  "version": "0.5.0",
+  "minAppVersion": "1.6.0",
+  "description": "Display machine environment results and failing checks from Envtest histories in your vault.",
+  "author": "Monde Duinkharjav",
+  "isDesktopOnly": false
+}

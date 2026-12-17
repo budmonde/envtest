@@ -1,0 +1,4 @@
+{
+  "origins": ["README.md"],
+  "targets": ["AGENTS.md", "wiki/**/*.md", "obsidian/README.md"]
+}
