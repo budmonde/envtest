@@ -1,5 +1,6 @@
 import io
 import os
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -98,6 +99,27 @@ class SuiteTests(unittest.TestCase):
 
         self.assertEqual(result.checks[0].status, "failed")
         self.assertEqual(result.checks[0].issues[0].identifier, "formatter")
+
+    def test_command_diagnostics_distinguish_timeouts_launch_errors_and_exit_codes(self) -> None:
+        group = CheckGroup(
+            "example", True, None, (), (), (),
+            (CommandCheck("command", "probe-command", (), 30),),
+        )
+        cases = (
+            (subprocess.TimeoutExpired("probe-command", 30), "command timed out after 30 seconds"),
+            (FileNotFoundError(2, "No such file or directory"), "could not start command: No such file or directory"),
+        )
+        for error, expected in cases:
+            with self.subTest(error=type(error).__name__):
+                with patch("envtest.contracts.subprocess.run", side_effect=error):
+                    result = run_environment_checks([group], Path.cwd()).checks[0]
+                self.assertEqual(result.status, "failed")
+                self.assertEqual(result.issues[0].diagnostic, expected)
+
+        completed = subprocess.CompletedProcess([], -1, "", "private command output")
+        with patch("envtest.contracts.subprocess.run", return_value=completed):
+            result = run_environment_checks([group], Path.cwd()).checks[0]
+        self.assertEqual(result.issues[0].diagnostic, "returned exit code -1")
 
     def test_accepts_versions_at_inclusive_constraint_boundaries(self) -> None:
         group = CheckGroup(

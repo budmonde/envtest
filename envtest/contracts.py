@@ -11,9 +11,10 @@ COMMAND_TIMEOUT_SECONDS = 10
 
 @dataclass(frozen=True)
 class CommandResult:
-    returncode: int
+    returncode: Optional[int]
     stdout: str
     stderr: str
+    invocation_error: Optional[str] = None
 
 
 def expand_path(value: str) -> Path:
@@ -45,6 +46,7 @@ def shell_command_result(
     root: Path,
     timeout_seconds: Optional[int] = None,
 ) -> CommandResult:
+    timeout = timeout_seconds or COMMAND_TIMEOUT_SECONDS
     try:
         result = subprocess.run(
             command_argv(command),
@@ -52,13 +54,14 @@ def shell_command_result(
             capture_output=True,
             encoding="utf-8",
             errors="replace",
-            timeout=timeout_seconds or COMMAND_TIMEOUT_SECONDS,
+            timeout=timeout,
             check=False,
         )
     except OSError as error:
-        return CommandResult(returncode=-1, stdout="", stderr=str(error))
+        reason = error.strerror or type(error).__name__
+        return CommandResult(None, "", "", "could not start command: {}".format(reason))
     except subprocess.TimeoutExpired:
-        return CommandResult(returncode=-1, stdout="", stderr="command timed out")
+        return CommandResult(None, "", "", "command timed out after {} seconds".format(timeout))
     return CommandResult(result.returncode, result.stdout, result.stderr)
 
 

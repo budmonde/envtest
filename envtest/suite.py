@@ -77,7 +77,11 @@ def _run_group(group: CheckGroup, root: Path) -> CheckResult:
                 group.identifier,
                 "skipped",
                 time.perf_counter() - started,
-                _diagnostic_issue("if condition returned a nonzero exit code"),
+                _diagnostic_issue(
+                    "if condition: " + condition.invocation_error
+                    if condition.invocation_error
+                    else "if condition returned a nonzero exit code"
+                ),
             )
 
     issues: List[CheckIssue] = []
@@ -207,7 +211,7 @@ def _check_commands(
                 CheckIssue(
                     "command",
                     contract.identifier,
-                    "returned exit code {}".format(result.returncode),
+                    result.invocation_error or "returned exit code {}".format(result.returncode),
                 )
             )
             continue

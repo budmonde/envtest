@@ -102,6 +102,7 @@ The default timeout is 10 seconds.
 Commands and `if` conditions run through Bash on Unix and PowerShell on Windows.
 The child shell inherits the caller environment, does not reload profiles, and runs with `--root` as its working directory.
 Captured command output is used only for contract evaluation and is never printed.
+Diagnostics distinguish a startup error, a timeout with its configured limit, and a nonzero exit code.
 
 Command patterns beginning with `>=` or `<=` are inclusive version constraints.
 Envtest compares the first numeric version in the captured output by integer segments and treats omitted trailing segments as zero, so `3.14` and `3.14.0` are equal.
