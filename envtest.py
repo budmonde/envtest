@@ -12,8 +12,9 @@ from typing import Optional, Sequence
 PROJECT_ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from envtest import __version__
 from envtest.configuration import ConfigurationError, load_configuration
-from envtest.publication import ResultLogError, append_result_change
+from envtest.publication import ResultLogError, result_log
 from envtest.suite import (
     print_environment_check,
     print_environment_summary,
@@ -23,8 +24,12 @@ from envtest.suite import (
 
 def parse_args(arguments: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Run YAML-defined environment checks."
+        description="Run YAML-defined environment checks.",
+        allow_abbrev=False,
+        epilog="When ENVTEST_MACHINE_ID and ENVTEST_LOG_DIRECTORY are set, full runs "
+        "require --repository and --suite. Targeted checks and listings never publish.",
     )
+    parser.add_argument("--version", action="version", version="envtest " + __version__)
     parser.add_argument(
         "-c",
         "--config",
@@ -58,8 +63,12 @@ def parse_args(arguments: Optional[Sequence[str]] = None) -> argparse.Namespace:
         help="Show detailed diagnostics, durations, and unexpected tracebacks.",
     )
     parser.add_argument(
+        "--repository",
+        metavar="IDENTIFIER",
+        help="Logical repository name for result logging.",
+    )
+    parser.add_argument(
         "--suite",
-        default="default",
         metavar="IDENTIFIER",
         help="Logical suite name used for optional result change logging.",
     )
@@ -68,15 +77,17 @@ def parse_args(arguments: Optional[Sequence[str]] = None) -> argparse.Namespace:
 
 def main(arguments: Optional[Sequence[str]] = None) -> int:
     args = parse_args(arguments)
+    log = None
     try:
         configuration = load_configuration(args.config)
-        selected = tuple(args.check)
-        groups = (
-            configuration.select_checks(selected)
-            if selected
-            else configuration.checks
-        )
-    except ConfigurationError as error:
+        if args.check:
+            groups = configuration.select_checks(args.check)
+        elif args.list_checks:
+            groups = configuration.checks
+        else:
+            groups = configuration.active_checks()
+            log = result_log(args.repository, args.suite)
+    except (ConfigurationError, ResultLogError) as error:
         print("configuration error: {}".format(error), file=sys.stderr)
         return 2
 
@@ -88,18 +99,17 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
             print("{} ({})".format(group.identifier, ", ".join(states)))
         return 0
 
-    root = args.root.resolve()
     result = run_environment_checks(
-        configuration,
-        selected,
-        root,
+        groups,
+        args.root.resolve(),
         lambda check: print_environment_check(check, verbose=args.verbose),
     )
     print_environment_summary(result)
-    try:
-        append_result_change(result, root, args.suite, selected)
-    except ResultLogError as error:
-        print("result log error: {}".format(error), file=sys.stderr)
+    if log is not None:
+        try:
+            log.append(result)
+        except ResultLogError as error:
+            print("result log error: {}".format(error), file=sys.stderr)
     return 0 if result.successful else 1
 
 

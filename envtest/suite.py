@@ -5,18 +5,14 @@ import time
 import traceback
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterable, List, Optional, TextIO, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, TextIO, Tuple
 
-from envtest.configuration import CheckGroup, EnvironmentConfiguration, PathCheck
+from envtest.configuration import CheckGroup, PathCheck
 from envtest.contracts import (
-    command_result,
     expand_path,
     path_candidates,
     path_is_within,
-    required_file_path,
-    resolved_link_target,
     shell_command_result,
-    source_path,
 )
 from envtest.versioning import find_version, parse_version_constraint, satisfies
 
@@ -47,19 +43,19 @@ class SuiteResult:
     def successful(self) -> bool:
         return all(check.status not in {"failed", "error"} for check in self.checks)
 
+    @property
+    def counts(self) -> Dict[str, int]:
+        counts = dict.fromkeys(("passed", "failed", "error", "skipped"), 0)
+        for check in self.checks:
+            counts[check.status] += 1
+        return counts
+
 
 def run_environment_checks(
-    configuration: EnvironmentConfiguration,
-    selected_identifiers: Iterable[str],
+    groups: Iterable[CheckGroup],
     root: Path,
     on_check_complete: Optional[Callable[[CheckResult], None]] = None,
 ) -> SuiteResult:
-    identifiers = tuple(selected_identifiers)
-    groups = (
-        configuration.select_checks(identifiers)
-        if identifiers
-        else configuration.active_checks()
-    )
     started = time.perf_counter()
     checks = []
     for group in groups:
@@ -89,7 +85,8 @@ def _run_group(group: CheckGroup, root: Path) -> CheckResult:
     try:
         _check_links(group, root, issues)
         _check_files(group, root, issues)
-        _check_paths(group, issues, notices)
+        for contract in group.paths:
+            _check_path(contract, issues, notices)
         _check_commands(group, root, issues)
     except Exception as error:
         return CheckResult(
@@ -117,8 +114,9 @@ def _check_links(
     group: CheckGroup, root: Path, issues: List[CheckIssue]
 ) -> None:
     for contract in group.links:
-        actual = resolved_link_target(contract)
-        expected = source_path(contract, root)
+        target = expand_path(contract.target)
+        actual = target.resolve() if target.exists() else None
+        expected = (root / contract.source).resolve()
         if actual != expected:
             issues.append(
                 CheckIssue(
@@ -133,7 +131,7 @@ def _check_files(
     group: CheckGroup, root: Path, issues: List[CheckIssue]
 ) -> None:
     for contract in group.files:
-        path = required_file_path(contract, root)
+        path = root / expand_path(contract.path)
         if not path.exists():
             issues.append(CheckIssue("file", contract.path, "required path is missing"))
         elif contract.kind == "file" and not path.is_file():
@@ -142,15 +140,6 @@ def _check_files(
             issues.append(
                 CheckIssue("file", contract.path, "required path is not a directory")
             )
-
-
-def _check_paths(
-    group: CheckGroup,
-    issues: List[CheckIssue],
-    notices: List[CheckIssue],
-) -> None:
-    for contract in group.paths:
-        _check_path(contract, issues, notices)
 
 
 def _check_path(
@@ -167,7 +156,7 @@ def _check_path(
         return
     if contract.expected_locations:
         expected_locations = tuple(
-            expand_path(location).absolute() for location in contract.expected_locations
+            expand_path(location) for location in contract.expected_locations
         )
         if not any(
             path_is_within(candidates[0], location) for location in expected_locations
@@ -212,7 +201,7 @@ def _check_commands(
     group: CheckGroup, root: Path, issues: List[CheckIssue]
 ) -> None:
     for contract in group.commands:
-        result = command_result(contract, root)
+        result = shell_command_result(contract.command, root, contract.timeout_seconds)
         if result.returncode != 0:
             issues.append(
                 CheckIssue(
@@ -251,16 +240,6 @@ def _check_commands(
             issues.append(
                 CheckIssue("command", contract.identifier, "; ".join(problems))
             )
-
-
-def print_environment_result(
-    result: SuiteResult,
-    verbose: bool = False,
-    stream: Optional[TextIO] = None,
-) -> None:
-    for check in result.checks:
-        print_environment_check(check, verbose, stream)
-    print_environment_summary(result, stream)
 
 
 def print_environment_check(
@@ -319,10 +298,7 @@ def _print_warnings(
 
 
 def _summary(result: SuiteResult, color: bool) -> str:
-    counts = {
-        status: sum(check.status == status for check in result.checks)
-        for status in ("passed", "failed", "error", "skipped")
-    }
+    counts = result.counts
     parts = [_paint("{} passed".format(counts["passed"]), "32", color)]
     if counts["failed"]:
         parts.append(_paint("{} failed".format(counts["failed"]), "31", color))
@@ -330,8 +306,9 @@ def _summary(result: SuiteResult, color: bool) -> str:
         parts.append(_paint("{} errors".format(counts["error"]), "31;1", color))
     if counts["skipped"]:
         parts.append(_paint("{} skipped".format(counts["skipped"]), "36", color))
-    return "{}, {} checks in {:.2f}s".format(
-        ", ".join(parts), len(result.checks), result.duration_seconds
+    count = len(result.checks)
+    return "{}, {} {} in {:.2f}s".format(
+        ", ".join(parts), count, "check" if count == 1 else "checks", result.duration_seconds
     )
 
 

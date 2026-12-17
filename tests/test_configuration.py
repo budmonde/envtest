@@ -76,7 +76,7 @@ checks:
 schema_version: 2
 checks:
   git:
-    path: [git]
+    paths: [git]
 """
             )
 
@@ -101,6 +101,27 @@ checks:
     paths: [go, go]
 """
             )
+
+    def test_requires_explicit_mappings_and_list_locations(self) -> None:
+        for checks in (
+            "null",
+            "{git: null}",
+            "{git: {paths: [git], files: null}}",
+            "{git: {paths: {git: {locations: /bin}}}}",
+            "{git: {paths: {git: {locations: []}}}}",
+            "{git: {paths: [git], null: old}}",
+        ):
+            with self.subTest(checks=checks), self.assertRaises(ConfigurationError):
+                self.load("schema_version: 3\nchecks: " + checks)
+
+    def test_mixed_path_forms_merge_by_executable(self) -> None:
+        config = self.load(
+            "schema_version: 3\nchecks: {tools: {paths: [git, rg]}}",
+            "schema_version: 3\nchecks: {tools: {paths: {git: {locations: [/bin]}}}}",
+        )
+        git, rg = config.checks[0].paths
+        self.assertEqual((git.command, git.expected_locations), ("git", ("/bin",)))
+        self.assertEqual((rg.command, rg.expected_locations), ("rg", ()))
 
     def test_accepts_command_version_constraints(self) -> None:
         configuration = self.load(

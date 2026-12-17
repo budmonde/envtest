@@ -71,17 +71,14 @@ class EnvironmentConfiguration:
 
 
 def load_configuration(config_paths: Iterable[Path]) -> EnvironmentConfiguration:
-    merged: Dict[str, Any] = {}
+    merged: Dict[str, Dict[str, Any]] = {}
 
     for config_path in config_paths:
-        path = Path(config_path).resolve()
+        path = config_path.resolve()
         document = _read_document(path)
-        _known_keys(
-            document,
-            {"schema_version", "checks"},
-            str(path),
-        )
-        if document.get("schema_version") != CONFIGURATION_SCHEMA_VERSION:
+        _known_keys(document, {"schema_version", "checks"}, str(path))
+        version = document.get("schema_version")
+        if type(version) is not int or version != CONFIGURATION_SCHEMA_VERSION:
             raise ConfigurationError(
                 "{}: schema_version must be {}".format(
                     path, CONFIGURATION_SCHEMA_VERSION
@@ -90,15 +87,19 @@ def load_configuration(config_paths: Iterable[Path]) -> EnvironmentConfiguration
         checks = _mapping(document.get("checks"), "{}: checks".format(path))
         for identifier, check in checks.items():
             _nonempty_string(identifier, "{}: check identifier".format(path))
-            _mapping(check, "{}: checks.{}".format(path, identifier))
-        document = _normalize_paths(document, str(path))
-        merged = _merge(merged, document)
+            name = "{}: checks.{}".format(path, identifier)
+            group = dict(_mapping(check, name))
+            _known_keys(group, CHECK_PRIMITIVES | {"enabled", "if"}, name)
+            # Both forms must merge by executable across shared and platform files.
+            if isinstance(group.get("paths"), list):
+                commands = _string_list(group["paths"], name + ".paths")
+                if len(commands) != len(set(commands)):
+                    raise ConfigurationError(name + ".paths must not contain duplicate commands")
+                group["paths"] = {command: {} for command in commands}
+            merged[identifier] = _merge(merged.get(identifier, {}), group)
 
     return EnvironmentConfiguration(
-        checks=tuple(
-            _parse_group(identifier, value)
-            for identifier, value in _mapping(merged.get("checks"), "checks").items()
-        ),
+        checks=tuple(_parse_group(key, group) for key, group in merged.items()),
     )
 
 
@@ -116,21 +117,19 @@ def _read_document(path: Path) -> Dict[str, Any]:
     return document
 
 
-def _parse_group(identifier: str, value: Any) -> CheckGroup:
+def _parse_group(identifier: str, group: Mapping[str, Any]) -> CheckGroup:
     prefix = "checks.{}".format(identifier)
-    group = _mapping(value, prefix)
-    _known_keys(group, CHECK_PRIMITIVES | {"enabled", "if"}, prefix)
     enabled = group.get("enabled", True)
     if type(enabled) is not bool:
         raise ConfigurationError("{}.enabled must be a boolean".format(prefix))
     if not enabled:
         return CheckGroup(identifier, False, None, (), (), (), ())
 
-    condition = _optional_string(group, "if", "{}.if".format(prefix))
-    links = _parse_links(group.get("links"), prefix)
-    files = _parse_files(group.get("files"), prefix)
-    paths = _parse_paths(group.get("paths"), prefix)
-    commands = _parse_commands(group.get("commands"), prefix)
+    condition = _nonempty_string(group["if"], prefix + ".if") if "if" in group else None
+    links = _parse_links(group.get("links", {}), prefix)
+    files = _parse_files(group.get("files", {}), prefix)
+    paths = _parse_paths(group.get("paths", {}), prefix)
+    commands = _parse_commands(group.get("commands", {}), prefix)
     if not links and not files and not paths and not commands:
         raise ConfigurationError(
             "{} must declare at least one nonempty primitive".format(prefix)
@@ -154,7 +153,7 @@ def _parse_files(value: Any, prefix: str) -> Tuple[FileCheck, ...]:
     parsed = []
     for path, kind in files.items():
         filename = _nonempty_string(path, "{}.files path".format(prefix))
-        if kind not in {"file", "directory"}:
+        if kind not in ("file", "directory"):
             raise ConfigurationError(
                 "{}.files.{} must be 'file' or 'directory'".format(prefix, path)
             )
@@ -162,36 +161,19 @@ def _parse_files(value: Any, prefix: str) -> Tuple[FileCheck, ...]:
     return tuple(parsed)
 
 
-def _normalize_paths(document: Dict[str, Any], prefix: str) -> Dict[str, Any]:
-    normalized = dict(document)
-    checks = dict(_mapping(document.get("checks"), "{}: checks".format(prefix)))
-    normalized["checks"] = checks
-    for identifier, value in checks.items():
-        group = dict(_mapping(value, "{}: checks.{}".format(prefix, identifier)))
-        checks[identifier] = group
-        paths = group.get("paths")
-        if not isinstance(paths, list):
-            continue
-        name = "{}: checks.{}.paths".format(prefix, identifier)
-        commands = _string_list(paths, name)
-        if len(commands) != len(set(commands)):
-            raise ConfigurationError("{} must not contain duplicate commands".format(name))
-        group["paths"] = {command: {} for command in commands}
-    return normalized
-
-
 def _parse_paths(value: Any, prefix: str) -> Tuple[PathCheck, ...]:
     paths = _mapping(value, "{}.paths".format(prefix))
     parsed = []
-    for command, value in paths.items():
+    for command, options in paths.items():
         name = "{}.paths.{}".format(prefix, command)
         executable = _nonempty_string(command, "{} command".format(name))
-        if not isinstance(value, dict):
-            raise ConfigurationError("{} must be a mapping".format(name))
-        _known_keys(value, {"locations", "candidate_count"}, name)
-        locations = _locations(value.get("locations"), name)
-        candidate_count = value.get("candidate_count")
-        if candidate_count is not None and (
+        options = _mapping(options, name)
+        _known_keys(options, {"locations", "candidate_count"}, name)
+        locations = ()
+        if "locations" in options:
+            locations = _string_list(options["locations"], name + ".locations", require=True)
+        candidate_count = options.get("candidate_count")
+        if "candidate_count" in options and (
             type(candidate_count) is not int or candidate_count < 1
         ):
             raise ConfigurationError(
@@ -199,13 +181,6 @@ def _parse_paths(value: Any, prefix: str) -> Tuple[PathCheck, ...]:
             )
         parsed.append(PathCheck(executable, locations, candidate_count))
     return tuple(parsed)
-
-
-def _locations(value: Any, prefix: str) -> Tuple[str, ...]:
-    if value is None:
-        return ()
-    values = [value] if isinstance(value, str) else value
-    return _string_list(values, "{}.locations".format(prefix), require=True)
 
 
 def _parse_commands(value: Any, prefix: str) -> Tuple[CommandCheck, ...]:
@@ -224,7 +199,7 @@ def _parse_commands(value: Any, prefix: str) -> Tuple[CommandCheck, ...]:
                 value.get("patterns", []), "{}.patterns".format(name)
             )
             timeout = value.get("timeout")
-            if timeout is not None and (type(timeout) is not int or timeout < 1):
+            if "timeout" in value and (type(timeout) is not int or timeout < 1):
                 raise ConfigurationError(
                     "{}.timeout must be a positive integer".format(name)
                 )
@@ -257,17 +232,15 @@ def _validate_patterns(patterns: Tuple[str, ...], name: str) -> None:
 
 
 def _mapping(value: Any, name: str) -> Mapping[str, Any]:
-    if value is None:
-        return {}
     if not isinstance(value, dict):
         raise ConfigurationError("{} must be a mapping".format(name))
     return value
 
 
 def _known_keys(value: Mapping[str, Any], allowed: set, prefix: str) -> None:
-    unknown = next((key for key in value if key not in allowed), None)
-    if unknown is not None:
-        raise ConfigurationError("{}: unknown key '{}'".format(prefix, unknown))
+    for key in value:
+        if key not in allowed:
+            raise ConfigurationError("{}: unknown key '{}'".format(prefix, key))
 
 
 def _nonempty_string(value: Any, name: str) -> str:
@@ -281,13 +254,6 @@ def _string_list(value: Any, name: str, require: bool = False) -> Tuple[str, ...
         qualifier = "nonempty " if require else ""
         raise ConfigurationError("{} must be a {}list".format(name, qualifier))
     return tuple(_nonempty_string(item, name) for item in value)
-
-
-def _optional_string(
-    section: Mapping[str, Any], key: str, name: str
-) -> Optional[str]:
-    value = section.get(key)
-    return None if value is None else _nonempty_string(value, name)
 
 
 def _merge(left: Dict[str, Any], right: Mapping[str, Any]) -> Dict[str, Any]:

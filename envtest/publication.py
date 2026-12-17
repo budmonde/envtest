@@ -1,19 +1,17 @@
 import json
 import os
 import re
-import subprocess
 import tempfile
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, Mapping, Optional
+from typing import Any, Dict, Mapping, Optional
 
 from envtest import __version__
 from envtest.suite import CheckIssue, SuiteResult
 
 
 RESULT_LOG_SCHEMA_VERSION = 1
-LOG_DIRECTORY_ENVIRONMENT_VARIABLE = "ENVTEST_LOG_DIRECTORY"
-MACHINE_ID_ENVIRONMENT_VARIABLE = "ENVTEST_MACHINE_ID"
 PATH_SEGMENT_PATTERN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?")
 
 
@@ -21,43 +19,47 @@ class ResultLogError(RuntimeError):
     pass
 
 
-def append_result_change(
-    result: SuiteResult,
-    root: Path,
-    suite: str,
-    selected_identifiers: Iterable[str] = (),
-    environment: Optional[Mapping[str, str]] = None,
-    observed_at: Optional[str] = None,
-) -> Optional[Path]:
-    values = os.environ if environment is None else environment
-    machine_id = _optional_environment_value(values, MACHINE_ID_ENVIRONMENT_VARIABLE)
-    log_directory = _optional_environment_value(
-        values, LOG_DIRECTORY_ENVIRONMENT_VARIABLE
-    )
-    if machine_id is None or log_directory is None or tuple(selected_identifiers):
+@dataclass(frozen=True)
+class ResultLog:
+    directory: Path
+    machine_id: str
+    repository: str
+    suite: str
+
+    def append(self, result: SuiteResult) -> None:
+        path = self.directory / self.machine_id / self.repository / (self.suite + ".jsonl")
+        timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        entry = {
+            "schema_version": RESULT_LOG_SCHEMA_VERSION,
+            "observed_at": timestamp.replace("+00:00", "Z"),
+            "producer": {"name": "envtest", "version": __version__},
+            "machine_id": self.machine_id,
+            "repository": self.repository,
+            "suite": self.suite,
+            "result": _serialize_result(result),
+        }
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            existing = path.read_text(encoding="utf-8") if path.exists() else ""
+            if not _unchanged(existing, entry, path):
+                _replace_with_appended_entry(path, existing, entry)
+        except (OSError, UnicodeError) as error:
+            raise ResultLogError("cannot update result log {}".format(path)) from error
+
+
+def result_log(repository: Optional[str], suite: Optional[str]) -> Optional[ResultLog]:
+    machine_id = os.environ.get("ENVTEST_MACHINE_ID", "").strip()
+    log_directory = os.environ.get("ENVTEST_LOG_DIRECTORY", "").strip()
+    if not machine_id or not log_directory:
         return None
-
-    machine_id = _path_segment(machine_id, MACHINE_ID_ENVIRONMENT_VARIABLE)
-    suite = _path_segment(suite.strip(), "suite")
-    repository = _repository_remote_name(root)
-    path = (
-        Path(os.path.expandvars(log_directory)).expanduser()
-        / machine_id
-        / repository
-        / "{}.jsonl".format(suite)
+    if not repository or not suite:
+        raise ResultLogError("result logging requires --repository and --suite")
+    return ResultLog(
+        Path(os.path.expandvars(log_directory)).expanduser(),
+        _path_segment(machine_id, "ENVTEST_MACHINE_ID"),
+        _path_segment(repository, "--repository"),
+        _path_segment(suite, "--suite"),
     )
-    entry = _entry(result, machine_id, repository, suite, observed_at)
-    _append_if_changed(path, entry)
-    return path
-
-
-def _optional_environment_value(
-    environment: Mapping[str, str], name: str
-) -> Optional[str]:
-    value = environment.get(name)
-    if value is None or not value.strip():
-        return None
-    return value.strip()
 
 
 def _path_segment(value: str, name: str) -> str:
@@ -68,65 +70,21 @@ def _path_segment(value: str, name: str) -> str:
     return value
 
 
-def _repository_remote_name(root: Path) -> str:
-    try:
-        process = subprocess.run(
-            ["git", "config", "--get", "remote.origin.url"],
-            cwd=str(root),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            encoding="utf-8",
-            errors="replace",
-            timeout=5,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise ResultLogError(
-            "cannot read the consumer repository's origin remote"
-        ) from error
-    if process.returncode != 0 or not process.stdout.strip():
-        raise ResultLogError("consumer repository has no origin remote")
-
-    remote = process.stdout.strip().rstrip("/\\")
-    name = re.split(r"[/\\:]", remote)[-1]
-    if name.endswith(".git"):
-        name = name[:-4]
-    return _path_segment(name, "origin remote name")
-
-
-def _entry(
-    result: SuiteResult,
-    machine_id: str,
-    repository: str,
-    suite: str,
-    observed_at: Optional[str],
-) -> Dict[str, Any]:
-    counts = {
-        status: sum(check.status == status for check in result.checks)
-        for status in ("passed", "failed", "error", "skipped")
-    }
+def _serialize_result(result: SuiteResult) -> Dict[str, Any]:
     return {
-        "schema_version": RESULT_LOG_SCHEMA_VERSION,
-        "observed_at": observed_at or _utc_timestamp(),
-        "producer": {"name": "envtest", "version": __version__},
-        "machine_id": machine_id,
-        "repository": repository,
-        "suite": suite,
-        "result": {
-            "successful": result.successful,
-            "counts": counts,
-            "duration_seconds": round(result.duration_seconds, 6),
-            "checks": [
-                {
-                    "identifier": check.identifier,
-                    "status": check.status,
-                    "duration_seconds": round(check.duration_seconds, 6),
-                    "issues": [_issue(issue) for issue in check.issues],
-                    "warnings": [_issue(warning) for warning in check.warnings],
-                }
-                for check in result.checks
-            ],
-        },
+        "successful": result.successful,
+        "counts": result.counts,
+        "duration_seconds": round(result.duration_seconds, 6),
+        "checks": [
+            {
+                "identifier": check.identifier,
+                "status": check.status,
+                "duration_seconds": round(check.duration_seconds, 6),
+                "issues": [_issue(issue) for issue in check.issues],
+                "warnings": [_issue(warning) for warning in check.warnings],
+            }
+            for check in result.checks
+        ],
     }
 
 
@@ -138,64 +96,34 @@ def _issue(issue: CheckIssue) -> Dict[str, str]:
     }
 
 
-def _utc_timestamp() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace(
-        "+00:00", "Z"
-    )
-
-
-def _append_if_changed(path: Path, entry: Mapping[str, Any]) -> None:
+def _unchanged(existing: str, entry: Mapping[str, Any], path: Path) -> bool:
+    last = existing.rstrip().rsplit("\n", 1)[-1]
+    if not last:
+        return False
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        existing = path.read_text(encoding="utf-8") if path.exists() else ""
-        previous = _last_entry(existing, path)
-        if previous is not None and _result_state(previous) == _result_state(entry):
-            return
-        _replace_with_appended_entry(path, existing, entry)
-    except ResultLogError:
-        raise
-    except (OSError, UnicodeError) as error:
-        raise ResultLogError("cannot update result log {}".format(path)) from error
+        previous = json.loads(last)
+        version = previous["schema_version"]
+        if (
+            type(version) is not int
+            or version != RESULT_LOG_SCHEMA_VERSION
+            or previous["producer"]["name"] != "envtest"
+        ):
+            raise ResultLogError("unsupported report format: {}".format(path))
+        if any(previous[key] != entry[key] for key in ("machine_id", "repository", "suite")):
+            raise ResultLogError("report identity does not match its path: {}".format(path))
+        return _result_state(previous["result"]) == _result_state(entry["result"])
+    except (ValueError, KeyError, TypeError) as error:
+        raise ResultLogError("invalid final report entry: {}".format(path)) from error
 
 
-def _last_entry(existing: str, path: Path) -> Optional[Mapping[str, Any]]:
-    lines = [line for line in existing.splitlines() if line.strip()]
-    if not lines:
-        return None
-    try:
-        entry = json.loads(lines[-1])
-    except json.JSONDecodeError as error:
-        raise ResultLogError(
-            "result log has an invalid final JSON line: {}".format(path)
-        ) from error
-    if not isinstance(entry, dict):
-        raise ResultLogError(
-            "result log has a non-object final JSON line: {}".format(path)
-        )
-    return entry
-
-
-def _result_state(entry: Mapping[str, Any]) -> Any:
-    result = entry.get("result")
-    if not isinstance(result, dict):
-        return None
-    checks = result.get("checks")
+def _result_state(result: Mapping[str, Any]) -> tuple:
+    checks = result["checks"]
     if not isinstance(checks, list):
-        return None
-    return {
-        "successful": result.get("successful"),
-        "counts": result.get("counts"),
-        "checks": [
-            {
-                key: value
-                for key, value in check.items()
-                if key != "duration_seconds"
-            }
-            if isinstance(check, dict)
-            else check
-            for check in checks
-        ],
-    }
+        raise ValueError("checks must be a list")
+    return result["successful"], result["counts"], [
+        (check["identifier"], check["status"], check["issues"], check["warnings"])
+        for check in checks
+    ]
 
 
 def _replace_with_appended_entry(

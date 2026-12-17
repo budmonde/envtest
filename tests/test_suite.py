@@ -1,4 +1,6 @@
 import io
+import os
+import sys
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -6,10 +8,9 @@ from unittest.mock import patch
 from envtest.configuration import (
     CheckGroup,
     CommandCheck,
-    EnvironmentConfiguration,
     PathCheck,
 )
-from envtest.contracts import CommandResult
+from envtest.contracts import CommandResult, expand_path, path_candidates, path_is_within
 from envtest.suite import (
     CheckResult,
     print_environment_check,
@@ -28,12 +29,24 @@ class FlushTrackingStream(io.StringIO):
 
 
 class SuiteTests(unittest.TestCase):
+    def test_paths_expand_the_callers_environment_once(self) -> None:
+        with patch.dict(os.environ, {"TOOLS": "bin", "LITERAL": "$TOOLS"}):
+            self.assertEqual(expand_path("$TOOLS/compiler"), Path("bin/compiler"))
+            self.assertEqual(expand_path("$LITERAL/compiler"), Path("$TOOLS/compiler"))
+
+    def test_path_search_counts_a_repeated_directory_once(self) -> None:
+        executable = Path(sys.executable)
+        directory = str(executable.parent)
+        with patch.dict(os.environ, {"PATH": os.pathsep.join([directory, directory])}):
+            self.assertEqual(path_candidates(executable.name), (executable,))
+        self.assertTrue(path_is_within(executable, executable.parent))
+        self.assertFalse(path_is_within(executable, executable.parent / "other"))
+
     def test_reports_each_check_before_starting_the_next_one(self) -> None:
         groups = tuple(
             CheckGroup(identifier, True, None, (), (), (), ())
             for identifier in ("first", "second")
         )
-        configuration = EnvironmentConfiguration(groups)
         events = []
 
         def run_group(group: CheckGroup, root: Path) -> CheckResult:
@@ -44,7 +57,7 @@ class SuiteTests(unittest.TestCase):
             events.append("report {}".format(check.identifier))
 
         with patch("envtest.suite._run_group", side_effect=run_group):
-            result = run_environment_checks(configuration, (), Path.cwd(), report)
+            result = run_environment_checks(groups, Path.cwd(), report)
 
         self.assertEqual(
             events,
@@ -81,9 +94,7 @@ class SuiteTests(unittest.TestCase):
             "envtest.suite.path_candidates",
             side_effect=((Path("/bin/compiler"),), ()),
         ):
-            result = run_environment_checks(
-                EnvironmentConfiguration((group,)), (), Path.cwd()
-            )
+            result = run_environment_checks([group], Path.cwd())
 
         self.assertEqual(result.checks[0].status, "failed")
         self.assertEqual(result.checks[0].issues[0].identifier, "formatter")
@@ -106,12 +117,10 @@ class SuiteTests(unittest.TestCase):
         )
 
         with patch(
-            "envtest.suite.command_result",
+            "envtest.suite.shell_command_result",
             return_value=CommandResult(0, "Python 3.14.0\n", ""),
         ):
-            result = run_environment_checks(
-                EnvironmentConfiguration((group,)), (), Path.cwd()
-            )
+            result = run_environment_checks([group], Path.cwd())
 
         self.assertEqual(result.checks[0].status, "passed")
 
@@ -133,12 +142,10 @@ class SuiteTests(unittest.TestCase):
         )
 
         with patch(
-            "envtest.suite.command_result",
+            "envtest.suite.shell_command_result",
             return_value=CommandResult(0, "Python 3.14.0\n", ""),
         ):
-            result = run_environment_checks(
-                EnvironmentConfiguration((group,)), (), Path.cwd()
-            )
+            result = run_environment_checks([group], Path.cwd())
 
         self.assertEqual(result.checks[0].status, "failed")
         self.assertEqual(
@@ -159,12 +166,10 @@ class SuiteTests(unittest.TestCase):
         )
 
         with patch(
-            "envtest.suite.command_result",
+            "envtest.suite.shell_command_result",
             return_value=CommandResult(0, "development build\n", ""),
         ):
-            result = run_environment_checks(
-                EnvironmentConfiguration((group,)), (), Path.cwd()
-            )
+            result = run_environment_checks([group], Path.cwd())
 
         self.assertEqual(result.checks[0].status, "failed")
         self.assertIn(

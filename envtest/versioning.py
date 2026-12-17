@@ -5,15 +5,14 @@ from typing import Optional, Tuple
 Version = Tuple[int, ...]
 VersionConstraint = Tuple[str, Version]
 
-_CONSTRAINT_PREFIX = re.compile(r"^(?:>=|<=)")
-_CONSTRAINT = re.compile(r"^(>=|<=)\s*(\d+(?:\.\d+)*)$")
+_CONSTRAINT = re.compile(r"(>=|<=)\s*(\d+(?:\.\d+)*)")
 _OUTPUT_VERSION = re.compile(
     r"(?<![A-Za-z0-9])v?(\d+(?:\.\d+)*)(?![A-Za-z0-9])"
 )
 
 
 def parse_version_constraint(value: str) -> Optional[VersionConstraint]:
-    if _CONSTRAINT_PREFIX.match(value) is None:
+    if not value.startswith((">=", "<=")):
         return None
     match = _CONSTRAINT.fullmatch(value)
     if match is None:
